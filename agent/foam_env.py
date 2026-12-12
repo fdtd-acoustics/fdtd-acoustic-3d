@@ -7,7 +7,7 @@ import gymnasium
 from gymnasium.core import ObsType, ActType
 
 from agent.metrics import c50
-from assets.rooms_2d.room_2d_generator import generate_room, ROOM_WIDTH_MIN, ROOM_WIDTH_MAX
+from assets.rooms_2d.room_2d_generator import generate_room
 from assets.rooms_2d.room_2d_rasterizer import rasterize_room_data
 from simulation.headless_runner import simulate_2d
 
@@ -77,7 +77,8 @@ class FoamEnv(gymnasium.Env):
                  foam_size: float,
                  mic_count: int,
                  max_freq: float,
-                 room_size: tuple[float, float] = (ROOM_WIDTH_MIN, ROOM_WIDTH_MAX)
+                 room_min: float,
+                 room_max: float
         ):
         super().__init__()
         self.action_space = gymnasium.spaces.Discrete(MAX_SLOTS)
@@ -88,11 +89,8 @@ class FoamEnv(gymnasium.Env):
         self.foam_size = foam_size
         self.mic_count = mic_count
         self.max_freq = max_freq
-        if mic_count > OBS_MICS:
-            raise ValueError(f"The observation has room for at most {OBS_MICS} microphones")
-        if room_size[1] > OBS_ROOM_SIDE:
-            raise ValueError(f"Rooms larger than {OBS_ROOM_SIDE} m do not fit the observation normalisation")
-        self.room_size = room_size  # (min, max) side length [m] of generated rooms
+        self.room_min = room_min
+        self.room_max = room_max
 
         self.sim_count = 0
         self.chosen_foams = []
@@ -200,8 +198,11 @@ class FoamEnv(gymnasium.Env):
             foam_size=self.foam_size,
             num_mics=self.mic_count,
             seed=room_seed,
-            width_range=self.room_size,
-            length_range=self.room_size,
+            room_width_min=self.room_min,
+            room_width_max=self.room_max,
+            room_length_min=self.room_min,
+            room_length_max=self.room_max,
+            shape_type="L-shape"
         )
         self.rasterized_room = rasterize_room_data(
             self.generated_room,
@@ -232,7 +233,7 @@ class FoamEnv(gymnasium.Env):
         # only between rooms, never inside an episode
         if self.sim_count >= RESET_TAICHI_EVERY:
             ti.reset()
-            ti.init(arch=ti.gpu, log_level=ti.ERROR)
+            ti.init(arch=ti.cpu, log_level=ti.ERROR)
             self.sim_count = 0
 
         if options and "room_seed" in options:
@@ -302,9 +303,9 @@ class FoamEnv(gymnasium.Env):
 if __name__ == "__main__":
     from gymnasium.utils.env_checker import check_env
 
-    ti.init(arch=ti.gpu, log_level=ti.ERROR)
+    ti.init(arch=ti.cpu, log_level=ti.ERROR)
 
-    env = FoamEnv(material=5, foam_size=0.25, mic_count=3, max_freq=1000)
+    env = FoamEnv(material=5, foam_size=0.25, mic_count=3, max_freq=1000, room_min=6, room_max=12)
     check_env(env, skip_render_check=True)
     print("check_env OK")
 
