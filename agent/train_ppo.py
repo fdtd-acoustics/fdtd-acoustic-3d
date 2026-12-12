@@ -14,7 +14,7 @@ from agent.foam_env import FoamEnv
 from agent.slot_policy import SlotPolicy
 from assets.rooms_2d.room_2d_generator import generate_room
 
-MATERIAL_ID = 5  # wood_50mm_thick: empty rooms start below the C50 target
+MATERIAL_ID = 5  # wood_50mm_thick
 FOAM_SIZE = 0.25 # [M]
 MIC_COUNT = 3
 MAX_FREQ = 1000
@@ -23,7 +23,7 @@ OUTPUT_ROOT = Path(__file__).resolve().parents[1] / "output" / "agent"
 
 
 class PolicyStatsCallback(BaseCallback):
-    """Logs how decided the policy is, independent of how many slots the rooms have.
+    """Additional logs describing how decided the policy is, independent of how many slots the rooms have.
 
     custom/entropy_norm  entropy / ln(free slots): 1 = uniform random choice, 0 = always the same slot
     custom/max_prob      mean probability of the favourite slot
@@ -48,13 +48,21 @@ class PolicyStatsCallback(BaseCallback):
 
 
 class SlotPPO(MaskablePPO):
-    """MaskablePPO that keeps the critic's own learning rate: SB3 sets the same rate in every parameter group
-    before each update, here every group is then multiplied by its "lr_scale" (see SlotPolicy.make_optimizer)."""
+    warmup_lr: float | None = None
+    warmup_end: int = 0
+    critic_lr: float | None = None
 
     def _update_learning_rate(self, optimizers) -> None:
         super()._update_learning_rate(optimizers)
+        warmup = self.warmup_lr is not None and self.num_timesteps < self.warmup_end
+        if warmup:
+            self.logger.record("train/learning_rate", self.warmup_lr)
         for group in self.policy.optimizer.param_groups:
-            group["lr"] *= group.get("lr_scale", 1.0)
+            scale = group.get("lr_scale", 1.0)
+            if scale != 1.0 and self.critic_lr is not None:
+                group["lr"] = self.critic_lr
+            else:
+                group["lr"] = (self.warmup_lr if warmup else group["lr"]) * scale
 
 
 def make_env(output_dir: Path, room_size: tuple[float, float]) -> Monitor:
@@ -77,9 +85,17 @@ def main():
     parser.add_argument("--shape", type=str, default="any", help="Room shape, 'any' draws L, C, T or S")
     parser.add_argument("--critic-lr-scale", type=float, default=None,
                         help="Critic learning rate = --lr * this (default 1, when resuming: what the model had)")
+    parser.add_argument("--critic-lr", type=float, default=None,
+                        help="Fixed critic learning rate for the whole run, also during warmup (replaces the scale)")
+    parser.add_argument("--warmup-steps", type=int, default=0, help="Steps at --warmup-lr before switching to --lr")
+    parser.add_argument("--warmup-lr", type=float, default=None, help="Actor learning rate during warmup")
+    parser.add_argument("--foam-cost", type=float, default=foam_env.FOAM_COST,
+                        help="Reward penalty for every placed foam [dB of deficit]")
     args = parser.parse_args()
+    foam_env.FOAM_COST = args.foam_cost
+    if args.critic_lr is not None:
+        args.critic_lr_scale = args.critic_lr / args.lr
 
-    # the environment draws a random shape per room, here it can be fixed without touching foam_env
     if args.shape != "any":
         foam_env.generate_room = functools.partial(generate_room, shape_type=args.shape)
 
@@ -110,6 +126,11 @@ def main():
             verbose=1,
             device="cpu",
         )
+
+    # counted from the steps the model already has, so warmup also works when resuming
+    model.warmup_lr = args.warmup_lr
+    model.warmup_end = model.num_timesteps + args.warmup_steps
+    model.critic_lr = args.critic_lr
 
     checkpoint = CheckpointCallback(
         save_freq=2_000,
