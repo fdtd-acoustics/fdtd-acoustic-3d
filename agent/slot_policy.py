@@ -1,8 +1,4 @@
 """Policy that scores every foam slot with the same small network (Deep Sets).
-
-A plain MlpPolicy learns "slot number 5 is good", but slot 5 is a different place in every room.
-Here every slot is judged only by its features, with the same weights for all slots,
-plus a summary of the whole room. Slot order and slot count do not matter.
 """
 import numpy as np
 import torch
@@ -20,31 +16,25 @@ class SlotNetwork(nn.Module):
     def __init__(self):
         super().__init__()
         self.latent_dim_pi = MAX_SLOTS  # one score per slot
-        self.latent_dim_vf = HIDDEN # critic gets 64 numbers (room summary)
+        self.latent_dim_vf = HIDDEN  # size of the critic output, value_net turns it into V(s)
 
-        """
-        create one layer features -> HIDDEN, create another layer HIDDEN -> HIDDEN
-        both should not negative <- ReLU
-        first hidden layer creates some sort of equation with different slot features.
-        Second layer is needed so we can expand even further and find correlations between multiple results of first layer
-        """
+        # slot encoder, the same weights for every slot: features -> HIDDEN -> HIDDEN
+        # ReLU makes it non-linear, without it the two layers would collapse into one linear layer
+        # the second layer builds more complex features out of the first layer's outputs
         self.encoder = nn.Sequential(
             nn.Linear(NUM_OF_FEATURES, HIDDEN), nn.ReLU(),
             nn.Linear(HIDDEN, HIDDEN), nn.ReLU(),
         )
 
-        """
-        we enter 2*HIDDEN numbers -> HIDDEN and then we transform it into one number - grade of a slot
-        we need additional hidden layer between 2*Hidden and grade to grade slot based on the situation of a room 
-        """
+        # slot scorer: [slot embedding, room summary] (2*HIDDEN) -> HIDDEN -> one score
+        # the hidden layer lets the room change which slot is best; a single linear layer would only
+        # add the same room term to every slot and could not change their order
         self.scorer = nn.Sequential(
             nn.Linear(2 * HIDDEN, HIDDEN), nn.ReLU(),
-            nn.Linear(HIDDEN, 1), # no ReLU because grade could say its a bad slot
+            nn.Linear(HIDDEN, 1),  # no ReLU: scores are logits and must be able to go negative
         )
 
-        """
-        critic doesnt look at the slot features it looks at the room summary
-        """
+        # critic sees only the room summary, not single slots; value_net (64 -> 1) is added in SlotPolicy._build
         self.critic = nn.Sequential(nn.Linear(HIDDEN, HIDDEN), nn.ReLU())
 
     def _encode(self, flat_obs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -81,7 +71,7 @@ class SlotPolicy(MaskableActorCriticPolicy):
     def _build(self, lr_schedule) -> None:
         self._build_mlp_extractor()
 
-        self.action_net = nn.Identity() # turn off additional layer of "slot nr. 5"
+        self.action_net = nn.Identity() # scorer outputs are the logits (SB3's default Linear here would break permutation equivariance)
         self.value_net = nn.Linear(self.mlp_extractor.latent_dim_vf, 1) # create critic prediction based on the room summary
 
         if self.ortho_init:
