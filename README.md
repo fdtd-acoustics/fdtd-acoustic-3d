@@ -57,6 +57,17 @@ python -m agent.train_imitation --epochs 300 --run imitation
 python -m agent.train_ppo --resume output/agent/imitation/ppo_imitation.zip --steps 30000 --run ppo_after_imitation
 ```
 
+### Przykład: Pre-training i kontynuacja etapami (harmonogram LR)
+```bash
+# np. po imitacji: 5120 kroków rozgrzewki aktora (mniejszy LR) i stały LR krytyka
+python -m agent.train_ppo \
+  --resume output/agent/imitation/ppo_imitation.zip \
+  --steps 20480 \
+  --warmup-steps 5120 --warmup-lr 1e-4 \
+  --lr 3e-4 --critic-lr 1e-3 \
+  --run ppo_etap1
+```
+
 ## 4. Ewaluacja i Baseline'y
 
 ### Porównanie PPO vs Greedy vs Random
